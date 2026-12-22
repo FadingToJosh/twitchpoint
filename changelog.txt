@@ -1,3 +1,180 @@
+== 2026-12-18 16:20 == Release v2.6.4 ==
+
+Two dashboard display fixes. Nothing about what the miner farms changes;
+both bugs made the dashboard show something other than what was actually
+happening. Version string 2.6.3 -> 2.6.4 in cmd/twitchpoint/main.go (also
+the single source the Windows installer reads its -DVERSION from).
+
+PR #37 by XRay205 — a same-named idle campaign no longer hides the farmed one.
+
+  internal/drops/rows.go
+    Twitch can run two different campaigns under one name for the same
+    game (seen on Rust: a badge-only "Rustmas 2026" next to a six-tier
+    "Rustmas 2026" that was being farmed). BuildRows shows one row per
+    campaign name, and the IDLE/BLOCKED explanation rows shared the
+    dedup set with the regular rows. Whichever campaign Twitch listed
+    first took the name, so the badge campaign's "nothing open" row
+    hid the campaign that was actually being watched. The selector was
+    never involved — the minutes went up in the inventory the whole
+    time, only the dashboard said otherwise.
+
+    The explanation rows now get their own dedup set, and an
+    explanation row is dropped when a campaign of the same name gets a
+    regular row. The classification itself is unchanged, only moved
+    into a helper so the pre-pass and the row loop apply the same
+    rules.
+
+  internal/drops/rows_test.go
+    New. TestBuildRows_SameNameIdleCampaignDoesNotHideFarmedOne fails
+    on v2.6.3 and passes with the fix; verified here by running it
+    against plain v2.6.3. Two further tests guard the order-independence
+    and the existing idle-row dedup, both of which already held before.
+
+PR #38 by XRay205 — the pick's row stays live while the session names a
+foreign drop.
+
+  internal/drops/progress.go
+    Follow-up to #33. Since #33 a DropCurrentSession drop belonging to
+    another campaign is ignored, which is correct — writing its minutes
+    onto the pick produced readings like 8584/60. But on some accounts
+    Twitch names the same foreign drop on every poll for hours, and the
+    row then had no live source at all: it sat at the last inventory
+    value until the 15-minute cycle rebuilt it. The dashboard showed
+    41/60 while the inventory already said 46/60, then jumped.
+
+    In that case PollProgressOnce now reads the pick's campaign from
+    one Inventory query and applies the real minutes of the drop the
+    row already shows (row.DropID, added in #33). It never switches the
+    row to a different drop; that stays with the inventory cycle.
+    Nothing is written when the campaign has no inventory entry, the
+    row has no DropID, or the query fails — the row then keeps its
+    value exactly as before. The "— ignored" file-log line stays and
+    is extended with the outcome.
+
+  internal/twitch/drops.go
+    New GQLClient.GetInventoryCampaign: a single Inventory query
+    without dashboard or details, returning one campaign's in-progress
+    entry. Costs one query per minute per account, and only while the
+    session names a foreign drop.
+
+  internal/drops/progress_live_test.go
+    New. Covers that the row's own drop decides (not the first drop of
+    the inventory entry), that a missing entry / missing DropID / drop
+    absent from the entry all yield no value, and that a row held at
+    34/60 follows the inventory to 46/60 with its name kept.
+
+Verified before merging: go vet and go test ./... green on each branch
+and on the two merged together, which also merge without conflict. The
+new code in both PRs is gofmt-clean; rows.go and internal/twitch/drops.go
+were already not gofmt-clean before these changes (struct alignment) and
+were deliberately left alone to keep the diffs readable.
+
+Note on what was NOT fixed: with two same-named campaigns that BOTH have
+watch-time drops, the campaign Twitch lists first still takes the row,
+even when the other one is the pick. That race lives among the regular
+rows and is untouched by #37, which only separates the explanation rows.
+It produces the same symptom. A reproducing test was handed back to the
+author on #37 for a follow-up.
+
+== 2026-12-18 13:14 == Release v2.6.3 ==
+
+Adds the watch-streak count to the dashboard. Version string 2.6.2 ->
+2.6.3 in cmd/twitchpoint/main.go (also the single source the Windows
+installer reads its -DVERSION from).
+
+PR #34 by XRay205 — show each channel's watch streak as Twitch reports it.
+
+  internal/twitch/gql.go
+    GetWatchStreak reads channel.self.watchStreakMilestone through the
+    RewardList persisted query. This corrects what streak.go used to
+    claim: the count IS reachable, just not on CommunityPointsProperties
+    where it was probed for on 2026-11-13. parseWatchStreak is split out
+    so the response shape is testable without a network call, and it
+    honours the milestone's own state field (ACTIVE / NONE) rather than
+    inferring "no streak" from the object shape — NONE means no streak
+    whatever value says.
+
+  internal/points/streakcount.go
+    One read per channel every 30 minutes, 500ms apart, plus one 30s
+    after a WATCH_STREAK bonus lands (the only moment the count can go
+    up). A known count survives failed re-reads for 2 hours before it is
+    dropped to unknown, so a rotated query hash does not leave a stale
+    number on screen forever. Failures are summarised once per pass.
+
+  internal/channels/state.go, internal/web/server.go, static/index.html
+    StreakCount / StreakCountKnown / StreakCountAt on the channel state,
+    streak_count (null when unknown) on /api/channels, and a Streak
+    column right of Claims showing the count. The existing column that
+    tracks the CURRENT broadcast's bonus hunt is renamed Bonus, so the
+    dashboard no longer has two things called Streak.
+
+Verified on this host before release, on one instance only (the other two
+kept running the v2.6.2 release):
+
+  - 21 of 21 channels answered, no failures, whole sweep took 8 seconds
+  - counts ranged 133 down to 0, tracking how long each channel has been
+    farmed; a channel that came online later was picked up at 12:43
+  - 35 minutes with no "streak count refresh failed" and no
+    PersistedQueryNotFound
+  - the points loop kept its 5-minute cadence exactly (13:00:25,
+    13:05:25, 13:10:25), so the added requests do not delay the balance
+    refresh they share a goroutine with
+
+Note on what was NOT proven: a successful re-read logs nothing when the
+count is unchanged, so the 30-minute repeat could not be observed
+directly — only the absence of failures over that window.
+
+== 2026-12-18 12:32 == Release v2.6.2 ==
+
+Two drops fixes. Version string 2.6.1 -> 2.6.2 in cmd/twitchpoint/main.go
+(also the single source the Windows installer reads its -DVERSION from).
+
+PR #33 by XRay205 — a sibling campaign's session minutes no longer land on
+the picked drop.
+
+  internal/drops/progress.go, process.go, service.go
+    DropCurrentSession can report a drop from a DIFFERENT campaign than the
+    one being farmed. Those minutes were written onto the pick's row: on
+    Rocket League "Drop Rush" the session reported 8584 minutes against a
+    60-minute drop, so the row showed 8584/60 (100%, 0 min left). The
+    session is now ignored unless the pick's campaign owns the drop; only
+    lastProgressUpdate is refreshed so the silent-pick re-pick does not
+    fire. Claiming is untouched — progressFromSession already returns
+    done=false for a drop the pick does not own, so the 100% branch cannot
+    be reached by foreign minutes.
+
+    The guard reads the pick's campaign from the new currentPickCampID,
+    committed under the same lock as currentPickID in processOnce, rather
+    than from the stall baseline, which is only snapshotted later in the
+    cycle and would name the previous pick right after a re-pick.
+
+    A drop change also no longer carries the previous drop's name: the row
+    clears DropName when it has none for the new ID, and the channel mirror
+    only falls back to the channel's stored name for a cache miss on the
+    SAME drop.
+
+PR #36, extracted from the closed PR #32 (co-authored by Josh2) — a
+campaign keeps its participating-channel list once it is in progress.
+
+  internal/twitch/drops.go, internal/drops/selector.go
+    In-progress campaigns took their data from the Inventory entry alone
+    and never fetched DropCampaignDetails. An Inventory entry without an
+    allow-list made the selector treat the campaign as "any channel
+    streaming the game", which can park the miner on a channel that is not
+    taking part and never earns a minute (reported as Fortnite "The
+    Girlies Cup" at 2/30 on the official fortnite channel). Details are now
+    fetched for every active/upcoming campaign and the allow-list is copied
+    onto an entry that lacks one. The candidates diag line logs
+    allowChannels=N so a missing list is visible in the file log.
+
+    Measured read-only against three live accounts before merging: details
+    fetched goes 153 -> 160 of 160, which at batch size 20 is the same 8
+    batches, so no extra round-trips; every run completed without partial
+    failure. The allow-list outcome did not change on those accounts (the
+    inventory campaigns without a list have none in the details either), so
+    this is insurance against the reported failure mode rather than a fix
+    with a reproducible effect here.
+
 == 2026-12-13 02:25 == Release v2.6.1 ==
 
 Bugfix release on top of v2.6.0. Version string 2.6.0 -> 2.6.1 in

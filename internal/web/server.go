@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/miwi/twitchpoint/internal/channels"
 	"github.com/miwi/twitchpoint/internal/drops"
 	"github.com/miwi/twitchpoint/internal/farmer"
 )
@@ -66,7 +67,7 @@ func (s *Server) setupRoutes() {
 	s.mux.HandleFunc("/api/wanted_games", s.handleWantedGames)
 	s.mux.HandleFunc("/api/games/search", s.handleGamesSearch)
 	s.mux.HandleFunc("/api/settings", s.handleSettings)
-	s.mux.HandleFunc("/api/streamdeck", s.handleStreamDeck) // local: Stream Deck plugin
+	s.mux.HandleFunc("/api/streamdeck", s.handleStreamDeck) // Stream Deck plugin
 
 	// Static files (embedded)
 	staticFS, _ := fs.Sub(staticFiles, "static")
@@ -134,7 +135,7 @@ type StatsResponse struct {
 	BetaURL         string `json:"beta_url,omitempty"`
 	IsBeta          bool   `json:"is_beta"`
 
-	// Prime sub credit (read-only); null until first read. (local)
+	// Prime sub credit (read-only); null until first read.
 	Prime *StreamDeckPrime `json:"prime"`
 }
 
@@ -585,4 +586,14 @@ func (s *Server) handleWantedGames(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonError(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// streakCountPtr turns a snapshot's count into the JSON value: null when
+// unknown, so a client never prints a made-up 0.
+func streakCountPtr(ch channels.Snapshot) *int {
+	if !ch.StreakCountKnown {
+		return nil
+	}
+	n := ch.StreakCount
+	return &n
 }

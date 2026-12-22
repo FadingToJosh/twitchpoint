@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Prime sub credit, READ ONLY. (local)
+// Prime sub credit, READ ONLY.
 //
 // Amazon Prime includes one free channel sub a month. Twitch does not
 // renew a Prime sub by itself and does not say clearly when the credit is
@@ -14,11 +14,12 @@ import (
 // credit: there is deliberately no spendSubscriptionCredit mutation in this
 // codebase, and none should be added.
 //
-// Field names come from what twitch.tv's own client asks for, as used by
-// the FrankerFaceZ "Prime reminder" add-on (currentUser.hasPrime,
-// user.self.canPrimeSubscribe, user.self.primeSubCreditBenefit
-// {renewalDate willRenew}). canPrimeSubscribe is answered per channel, so
-// we ask about several channels in one request and combine the answers.
+// Field names are the ones twitch.tv's own client asks for
+// (currentUser.hasPrime, user.self.canPrimeSubscribe,
+// user.self.primeSubCreditBenefit {renewalDate willRenew}). To reproduce:
+// open a channel's subscribe dialog on twitch.tv with the browser's
+// network tab open. canPrimeSubscribe is answered per channel, so we ask
+// about several channels in one request and combine the answers.
 
 // maxPrimeChannels caps how many channels one probe asks about.
 const maxPrimeChannels = 8

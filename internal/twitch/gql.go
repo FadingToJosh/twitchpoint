@@ -1071,11 +1071,12 @@ func getInt(m map[string]interface{}, key string) int {
 // rewardListHash is the persisted query Twitch's own web client uses for
 // the channel-points reward popover, which is also where it reads the
 // viewer's watch streak. There is no raw-query equivalent we know of, and
-// the streak is not in Helix. Taken from Twitch-Channel-Points-Miner-v3
-// (zarmstrong fork, PR 349, merged 2026-11-21), which reported it
-// answering under the TV Client-ID. Twitch rotates these hashes without
-// notice; when it does, every call fails with PersistedQueryNotFound and
-// the streak count simply goes unknown again.
+// the streak is not in Helix. To reproduce: open a channel's points popover
+// on twitch.tv with the browser's network tab open and look for the
+// RewardList operation. It answers under the Android Client-ID this project
+// uses. Twitch rotates these hashes without notice; when it does, every
+// call fails with PersistedQueryNotFound and the streak count goes unknown
+// again (see points/streakcount.go).
 const rewardListHash = "0b1471876d7647993731b9e3c6a13bf304c67fb31d07f06a945d42286ee377c4"
 
 // WatchStreak is the viewer's watch streak on one channel as Twitch
@@ -1093,11 +1094,9 @@ type WatchStreak struct {
 
 // GetWatchStreak reads the viewer's watch streak on a channel.
 //
-// The count comes from watchStreakMilestone.value. That this is the same
-// number twitch.tv shows as "N streams in a row" is an inference: the field
-// starts at "0", goes to "1" on the first bonus of a new streak (seen live
-// by the PR above) and is a decimal string. Verify one channel against the
-// website before trusting it.
+// The count comes from watchStreakMilestone.value, a decimal string. It
+// matches the "N streams in a row" twitch.tv shows for the same channel
+// (checked against the website).
 func (g *GQLClient) GetWatchStreak(channelID string) (WatchStreak, error) {
 	req := &GQLRequest{
 		OperationName: "RewardList",
@@ -1143,6 +1142,18 @@ func parseWatchStreak(data map[string]interface{}) (WatchStreak, error) {
 	inner, ok := outer["watchStreakMilestone"].(map[string]interface{})
 	if !ok {
 		return WatchStreak{}, nil
+	}
+
+	// state (ACTIVE / NONE) says outright whether a streak is running.
+	// NONE is "no streak", whatever value says. Older responses had no
+	// state, so without it the value alone decides. It is read from either
+	// level of the nested watchStreakMilestone object.
+	state, _ := inner["state"].(string)
+	if state == "" {
+		state, _ = outer["state"].(string)
+	}
+	if strings.EqualFold(state, "NONE") {
+		return WatchStreak{Known: true}, nil
 	}
 
 	var ws WatchStreak

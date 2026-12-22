@@ -14,7 +14,7 @@ import (
 // (the Stream Deck plugin in streamdeck/). Everything a key needs is
 // pre-computed here so the client never has to re-implement the selector's
 // priority rules or the campaign maths. Field names are a contract with
-// that plugin — rename them together. (local)
+// that plugin — rename them together.
 
 // StreamDeckSummary is the /api/streamdeck response.
 type StreamDeckSummary struct {
@@ -287,14 +287,4 @@ func hasOpenDrop(id string, campaign func(string) (twitch.DropCampaign, bool), n
 		}
 	}
 	return false
-}
-
-// streakCountPtr turns a snapshot's count into the JSON value: null when
-// unknown, so a client never prints a made-up 0.
-func streakCountPtr(ch channels.Snapshot) *int {
-	if !ch.StreakCountKnown {
-		return nil
-	}
-	n := ch.StreakCount
-	return &n
 }

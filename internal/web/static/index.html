@@ -1475,7 +1475,7 @@
             $('#uptime').textContent = s.uptime || '--:--:--';
             $('#last-sync').textContent = new Date().toLocaleTimeString('en-GB');
 
-            // Prime sub credit (local). Hidden until read, or without Prime.
+            // Prime sub credit. Hidden until read, or without Prime.
             const p = s.prime;
             const pl = $('#prime-line'), ps = $('#prime-state');
             pl.hidden = !(p && p.has_prime);

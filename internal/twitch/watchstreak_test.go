@@ -56,3 +56,20 @@ func TestParseWatchStreak_Failures(t *testing.T) {
 		}
 	}
 }
+
+// state NONE means no streak is running, whatever value says.
+func TestParseWatchStreak_StateNone(t *testing.T) {
+	for _, body := range []string{
+		`{"channel":{"self":{"watchStreakMilestone":{"state":"NONE","watchStreakMilestone":{"value":"3"}}}}}`,
+		`{"channel":{"self":{"watchStreakMilestone":{"watchStreakMilestone":{"value":"3","state":"NONE"}}}}}`,
+	} {
+		ws, err := parseWatchStreak(decode(t, body))
+		if err != nil || !ws.Known || ws.Count != 0 {
+			t.Fatalf("%s: got %+v, %v; want known count 0", body, ws, err)
+		}
+	}
+	ws, err := parseWatchStreak(decode(t, `{"channel":{"self":{"watchStreakMilestone":{"state":"ACTIVE","watchStreakMilestone":{"value":"188"}}}}}`))
+	if err != nil || !ws.Known || ws.Count != 188 {
+		t.Fatalf("ACTIVE: got %+v, %v; want known count 188", ws, err)
+	}
+}

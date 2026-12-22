@@ -265,13 +265,15 @@ func (g *GQLClient) GetDropsInventory(wantedGames []string) ([]DropCampaign, err
 		inventoryCampaignIDs[ic.ID] = true
 	}
 
-	// In-progress campaigns are fetched too. The Inventory entry carries
-	// progress but not always the allow-list: without it the selector
-	// treats an ACL campaign as "any channel with the game" and can park on
-	// a non-participating channel that never earns a minute (Fortnite "The
-	// Girlies Cup" sat at 2/30 on the official fortnite channel). TDM does
-	// the same: it fetches details for every campaign and merges them under
-	// the inventory data.
+	// Details are fetched for EVERY active/upcoming campaign, including the
+	// ones already in the inventory. Skipping those looks like an easy
+	// saving, but an Inventory entry carries progress and not always the
+	// allow-list, and a campaign whose allow-list is missing is treated by
+	// the selector as "any channel streaming the game". It then parks on a
+	// channel that is not taking part and never earns a minute (Fortnite
+	// "The Girlies Cup" sat at 2/30 on the official fortnite channel). The
+	// extra requests are batched, so the cost is a larger batch rather than
+	// more round-trips.
 	now := time.Now()
 	var needDetails []string
 	for _, dc := range dashboardCampaigns {
@@ -603,6 +605,23 @@ func (g *GQLClient) getDropsFromInventory() ([]DropCampaign, map[string]time.Tim
 		return nil, nil, fmt.Errorf("get drops inventory: %w", err)
 	}
 	return parseInventoryResponse(resp.Data)
+}
+
+// GetInventoryCampaign returns the in-progress inventory entry of one
+// campaign, or nil when the campaign has no progress yet. It is a single
+// Inventory query without dashboard or details, cheap enough to run once a
+// minute for the picked campaign.
+func (g *GQLClient) GetInventoryCampaign(campaignID string) (*DropCampaign, error) {
+	campaigns, _, err := g.getDropsFromInventory()
+	if err != nil {
+		return nil, err
+	}
+	for i := range campaigns {
+		if campaigns[i].ID == campaignID {
+			return &campaigns[i], nil
+		}
+	}
+	return nil, nil
 }
 
 func parseInventoryResponse(data map[string]interface{}) ([]DropCampaign, map[string]time.Time, error) {
