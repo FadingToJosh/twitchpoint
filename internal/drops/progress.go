@@ -108,17 +108,13 @@ func (s *Service) PollProgressOnce() {
 		// The session's minutes belong to a sibling campaign's drop, not
 		// the pick's: on Rocket League "Drop Rush" the session reported
 		// 8584 minutes while the picked drop needs 60. Writing them onto
-		// the pick's row showed 8584/60 (100%, 0 min left) and pushed the
-		// Stream Deck outlook to "done". Keep the pick's progress from the
-		// inventory; only record that the channel is alive so the
-		// silent-pick re-pick doesn't fire.
+		// the pick's row showed 8584/60 (100%, 0 min left). Keep the
+		// pick's progress from the inventory; only record that the channel
+		// is alive so the silent-pick re-pick doesn't fire.
 		s.mu.Lock()
 		s.lastProgressUpdate = time.Now()
 		s.mu.Unlock()
-		if s.writeLogFile != nil {
-			s.writeLogFile(fmt.Sprintf("[Drops/Poll] session drop %s (%d/%d min) is not part of campaign %s — ignored",
-				session.DropID, session.CurrentMinutesWatched, session.RequiredMinutesWatched, pickedCampID))
-		}
+		s.refreshRowFromInventory(pickedCampID, session)
 	}
 
 	// When poll says the current drop is at 100%, do TWO things:
@@ -248,15 +244,20 @@ func (s *Service) ApplyProgressUpdate(data twitch.DropProgressData) {
 
 	s.mu.Lock()
 	updated := false
+	// dropChanged: the event is for a different drop than the row showed,
+	// so the previous drop's name must not be carried over to it.
+	dropChanged := false
 	for i := range s.activeDrops {
 		if s.activeDrops[i].CampaignID != data.CampaignID {
 			continue
 		}
 		// If the cached row already targets a different drop, swap to the new one.
 		if data.DropID != "" {
+			prev := s.activeDrops[i].DropID
+			dropChanged = prev != "" && prev != data.DropID
 			if resolvedName != "" {
 				s.activeDrops[i].DropName = resolvedName
-			} else if s.activeDrops[i].DropID != data.DropID {
+			} else if dropChanged {
 				// Moved to a drop we have no name for: don't keep the
 				// previous drop's name next to the new ID.
 				s.activeDrops[i].DropName = ""
@@ -302,23 +303,27 @@ func (s *Service) ApplyProgressUpdate(data twitch.DropProgressData) {
 		// sync with the activeDrops table.
 		nextName := resolvedName
 		nextRequired := resolvedRequired
-		s.mu.RLock()
-		pickedCh := s.currentPickID
-		s.mu.RUnlock()
 		// A websocket event can be for a sibling campaign's drop (resolved
 		// via LookupCampaignByDropID); don't paint its minutes onto the
-		// channel that is farming a different campaign.
-		if s.Stall != nil {
-			if pc := s.Stall.LastPickCampaignID(); pc != "" && pc != data.CampaignID {
-				pickedCh = ""
-			}
+		// channel that is farming a different campaign. The pick's campaign
+		// is read with the pick itself (both committed together in
+		// processOnce), not from the stall baseline, which is only
+		// snapshotted later in the cycle.
+		s.mu.RLock()
+		pickedCh, pickedCamp := s.currentPickID, s.currentPickCampID
+		s.mu.RUnlock()
+		if pickedCamp != "" && pickedCamp != data.CampaignID {
+			pickedCh = ""
 		}
 		if pickedCh != "" {
 			if ch, ok := s.channels.Get(pickedCh); ok {
 				snap := ch.Snapshot()
 				if snap.HasActiveDrop {
-					if nextName == "" {
-						nextName = snap.DropName // fall back if cache miss
+					// The channel's name is only a valid fallback for a cache
+					// miss on the same drop; after a drop change it belongs
+					// to the previous drop, so leave the name blank.
+					if nextName == "" && !dropChanged {
+						nextName = snap.DropName
 					}
 					if nextRequired <= 0 {
 						nextRequired = snap.DropRequired
@@ -344,6 +349,74 @@ func (s *Service) LookupCampaignByDropID(dropID string) string {
 		}
 	}
 	return ""
+}
+
+// refreshRowFromInventory keeps the pick's row live while the session names
+// another campaign's drop. Ignoring those minutes is right, but on its own it
+// leaves the row at the last inventory value until the next 15-minute cycle,
+// so the dashboard shows the pick standing still while it is being credited.
+// One Inventory query a minute gives the real minutes of the drop the row
+// shows (row.DropID); nothing is written when that value isn't available.
+func (s *Service) refreshRowFromInventory(campaignID string, session *twitch.CurrentDropSession) {
+	s.mu.RLock()
+	dropID := ""
+	for _, r := range s.activeDrops {
+		if r.CampaignID == campaignID {
+			dropID = r.DropID
+			break
+		}
+	}
+	s.mu.RUnlock()
+
+	var (
+		p   twitch.DropProgressData
+		ok  bool
+		err error
+		inv *twitch.DropCampaign
+	)
+	if dropID != "" {
+		inv, err = s.gql.GetInventoryCampaign(campaignID)
+		if err == nil {
+			p, ok = liveDropProgress(campaignID, dropID, inv)
+		}
+	}
+
+	if s.writeLogFile != nil {
+		msg := fmt.Sprintf("[Drops/Poll] session drop %s (%d/%d min) is not part of campaign %s — ignored",
+			session.DropID, session.CurrentMinutesWatched, session.RequiredMinutesWatched, campaignID)
+		switch {
+		case err != nil:
+			msg += fmt.Sprintf("; inventory read failed, row kept: %v", err)
+		case ok:
+			msg += fmt.Sprintf("; inventory: %d/%d", p.CurrentMinutesWatched, p.RequiredMinutesWatched)
+		default:
+			msg += "; no inventory value for the row's drop, row kept"
+		}
+		s.writeLogFile(msg)
+	}
+	if ok {
+		s.ApplyProgressUpdate(p)
+	}
+}
+
+// liveDropProgress returns the inventory minutes of one drop of the
+// campaign. It never switches to another drop: the row keeps the drop it
+// was built for until the next inventory cycle rebuilds it.
+func liveDropProgress(campaignID, dropID string, inv *twitch.DropCampaign) (twitch.DropProgressData, bool) {
+	if inv == nil || dropID == "" {
+		return twitch.DropProgressData{}, false
+	}
+	for _, d := range inv.Drops {
+		if d.ID == dropID {
+			return twitch.DropProgressData{
+				CampaignID:             campaignID,
+				DropID:                 dropID,
+				CurrentMinutesWatched:  d.CurrentMinutesWatched,
+				RequiredMinutesWatched: d.RequiredMinutesWatched,
+			}, true
+		}
+	}
+	return twitch.DropProgressData{}, false
 }
 
 func (s *Service) campaignOwnsDrop(campaignID, dropID string) bool {

@@ -96,16 +96,19 @@ func TestApplyProgressUpdate_SiblingEventLeavesPickedChannelAlone(t *testing.T) 
 	ch.SetDropInfo("Nemesis (Random)", 12, 60)
 	reg.Add(ch)
 
+	// The stall baseline still names the previous pick: the guard must
+	// go by the committed pick, not by it.
 	stall := NewStallTracker(func(string, ...interface{}) {})
-	stall.lastPickCampaignID = "drop-rush"
+	stall.lastPickCampaignID = "previous"
 
 	s := &Service{
-		cfg:           &config.Config{},
-		log:           func(string, ...interface{}) {},
-		writeLogFile:  func(string) {},
-		channels:      reg,
-		Stall:         stall,
-		currentPickID: "ch1",
+		cfg:               &config.Config{},
+		log:               func(string, ...interface{}) {},
+		writeLogFile:      func(string) {},
+		channels:          reg,
+		Stall:             stall,
+		currentPickID:     "ch1",
+		currentPickCampID: "drop-rush",
 		campaignCache: map[string]twitch.DropCampaign{
 			"drop-rush": {ID: "drop-rush", Drops: []twitch.TimeBasedDrop{{ID: "nemesis", RequiredMinutesWatched: 60}}},
 			"sibling":   {ID: "sibling", Drops: []twitch.TimeBasedDrop{{ID: "long", RequiredMinutesWatched: 9000}}},
@@ -127,5 +130,55 @@ func TestApplyProgressUpdate_SiblingEventLeavesPickedChannelAlone(t *testing.T) 
 	}
 	if s.activeDrops[1].Progress != 8584 {
 		t.Fatalf("sibling row should still update: %+v", s.activeDrops[1])
+	}
+
+	// The picked campaign's own event reaches the channel, although the
+	// stall baseline (snapshotted later in the cycle) still names the
+	// previous pick.
+	s.ApplyProgressUpdate(twitch.DropProgressData{CampaignID: "drop-rush", DropID: "nemesis", CurrentMinutesWatched: 13, RequiredMinutesWatched: 60})
+	if snap := ch.Snapshot(); snap.DropProgress != 13 {
+		t.Fatalf("picked campaign's event skipped: channel at %d, want 13", snap.DropProgress)
+	}
+}
+
+// Moving from a named drop to one the cache has no name for: neither the
+// row nor the channel may keep the previous drop's name next to the new
+// drop's minutes. A cache miss on the same drop keeps the name.
+func TestApplyProgressUpdate_UnnamedNextDropClearsName(t *testing.T) {
+	reg := channels.New()
+	ch := channels.NewState("bob", "bob", "ch1")
+	ch.SetDropInfo("Skin 1", 59, 60)
+	reg.Add(ch)
+
+	stall := NewStallTracker(func(string, ...interface{}) {})
+	stall.lastPickCampaignID = "c"
+
+	s := &Service{
+		cfg:               &config.Config{},
+		log:               func(string, ...interface{}) {},
+		writeLogFile:      func(string) {},
+		channels:          reg,
+		Stall:             stall,
+		currentPickID:     "ch1",
+		currentPickCampID: "c",
+		campaignCache: map[string]twitch.DropCampaign{
+			"c": {ID: "c", Drops: []twitch.TimeBasedDrop{{ID: "d1", Name: "Skin 1", RequiredMinutesWatched: 60}, {ID: "d2", RequiredMinutesWatched: 120}}},
+		},
+		activeDrops: []ActiveDrop{{CampaignID: "c", DropID: "d1", DropName: "Skin 1", Progress: 59, Required: 60}},
+	}
+
+	// Same drop, name resolves: unchanged name.
+	s.ApplyProgressUpdate(twitch.DropProgressData{CampaignID: "c", DropID: "d1", CurrentMinutesWatched: 60, RequiredMinutesWatched: 60})
+	if got := ch.Snapshot().DropName; got != "Skin 1" {
+		t.Fatalf("same drop: channel name = %q, want Skin 1", got)
+	}
+
+	// Next drop, no name in the cache.
+	s.ApplyProgressUpdate(twitch.DropProgressData{CampaignID: "c", DropID: "d2", CurrentMinutesWatched: 5, RequiredMinutesWatched: 120})
+	if r := s.activeDrops[0]; r.DropID != "d2" || r.DropName != "" {
+		t.Fatalf("row = %+v, want d2 with no name", r)
+	}
+	if snap := ch.Snapshot(); snap.DropName != "" || snap.DropProgress != 5 || snap.DropRequired != 120 {
+		t.Fatalf("channel = %q %d/%d, want no name, 5/120", snap.DropName, snap.DropProgress, snap.DropRequired)
 	}
 }

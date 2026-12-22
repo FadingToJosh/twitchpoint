@@ -7,7 +7,7 @@ import (
 	"github.com/miwi/twitchpoint/internal/twitch"
 )
 
-// Prime sub credit, display only. See twitch.GetPrimeStatus. (local)
+// Prime sub credit, display only. See twitch.GetPrimeStatus.
 //
 // One request per refresh, every primeRefreshEvery balance ticks (15 min),
 // plus one at startup. Spending the credit is left to the viewer on purpose.

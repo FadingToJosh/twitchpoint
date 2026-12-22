@@ -57,7 +57,12 @@ never subscribes for you. Needs a Twitchpoint build with the `prime` field in
 * Another machine: set `"web_bind": "0.0.0.0"` in that machine's
   `config.json` (the default is localhost-only, also inside Docker). If you can
   open the dashboard from your PC's browser, this is already done.
-* `/api/streamdeck` only exists in builds from this fork. Against an older
+* Like the rest of the web API, `/api/streamdeck` has no authentication.
+  With `web_bind` set to `0.0.0.0`, anyone on your network can read what it
+  returns: watched channels, drop progress, and your Prime sub status and
+  sub end dates. Bind to a specific interface IP, or keep the default, if
+  that matters to you.
+* `/api/streamdeck` is new. Against an older Twitchpoint
   build the plugin falls back to `/api/drops` + `/api/channels`, but then
   **Next Drop shows `n/a`** and **Campaign ETA only covers the current
   drop** (its label switches to "THIS DROP"), because the old endpoints don't
