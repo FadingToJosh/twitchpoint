@@ -44,6 +44,8 @@ type Service struct {
 	// State (protected by mu).
 	mu                 sync.RWMutex
 	activeDrops        []ActiveDrop                   // status=ACTIVE/DISABLED/COMPLETED for /api/drops
+	rowUpdatedAt       map[string]time.Time           // campaign ID -> last live update of its row
+	rowsBuiltAt        time.Time                      // when the last inventory cycle rebuilt the rows
 	queuedDrops        []ActiveDrop                   // status=QUEUED for /api/drops
 	idleDrops          []ActiveDrop                   // status=IDLE for /api/drops
 	campaignCache      map[string]twitch.DropCampaign // campaignID -> campaign, rebuilt each cycle
